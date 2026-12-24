@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+
+id = "lens_gen"
+version = "1.0.0"
+name = "Camera Gen"
+tagline = "Real camera settings, lens looks, moves and render setup"
+maintainer = "Graph Dev"
+type = "add-on"
+
+tags = ["Camera", "Render", "3D View"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Check for new versions of this add-on"
+files = "Save your own presets and rendered shots"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "._*", ".DS_Store"]
