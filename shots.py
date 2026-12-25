@@ -14,6 +14,9 @@ def _scene_shots(scene):
     return scene.lens_gen.shots
 
 
+_adding = [False]
+
+
 def add(scene, camera, start, end):
     shot = _scene_shots(scene).add()
     shot.camera, shot.start, shot.end = camera, start, max(start, end)
@@ -21,11 +24,27 @@ def add(scene, camera, start, end):
     return shot
 
 
+def add_all(scene, items):
+    """Several shots at once. The active camera stays as it is."""
+    _adding[0] = True
+    try:
+        for item in items:
+            add(scene, *item)
+        shots = _scene_shots(scene)
+        scene.lens_gen.shot = next((n for n, s in enumerate(shots) if s.camera == scene.camera), len(shots) - 1)
+    finally:
+        _adding[0] = False
+
+
 def _from_markers(scene):
     """(camera, start, end) of every camera marker on the timeline."""
     marks = sorted((m for m in scene.timeline_markers if m.camera), key=lambda m: m.frame)
-    ends = [m.frame - 1 for m in marks[1:]] + [scene.frame_end]
-    return [(m.camera, m.frame, max(m.frame, e)) for m, e in zip(marks, ends)]
+    cuts = []
+    for n, m in enumerate(marks):
+        if m.camera.type == 'CAMERA':
+            last = marks[n + 1].frame - 1 if n + 1 < len(marks) else output.frames(scene, m.camera)[1]
+            cuts.append((m.camera, m.frame, max(m.frame, last)))
+    return cuts
 
 
 def ready(scene):
@@ -44,7 +63,7 @@ def picked(self, context):
     """A click on a shot looks through its camera."""
     scene = context.scene
     shots = _scene_shots(scene)
-    if live.busy[0] or not 0 <= self.shot < len(shots):
+    if live.busy[0] or _adding[0] or not 0 <= self.shot < len(shots):
         return
     shot = shots[self.shot]
     if shot.camera and shot.camera.type == 'CAMERA' and scene.objects.get(shot.camera.name):
@@ -87,13 +106,12 @@ class LENSGEN_OT_shot_add(_Shots, bpy.types.Operator):
         have = {s.camera for s in _scene_shots(scene)}
         marks = [m for m in _from_markers(scene) if m[0] not in have]
         have |= {m[0] for m in marks}
-        rest = [(o, scene.frame_start, scene.frame_end) for o in sorted(scene.objects, key=lambda o: o.name)
+        rest = [(o, *output.frames(scene, o)) for o in sorted(scene.objects, key=lambda o: o.name)
                 if o.type == 'CAMERA' and o not in have]
         if not marks and not rest:
             self.report({'INFO'}, "Every camera is in the list")
             return {'CANCELLED'}
-        for item in marks + rest:
-            add(scene, *item)
+        add_all(scene, marks + rest)
         return {'FINISHED'}
 
 
@@ -199,6 +217,7 @@ class Job:
         scene.frame_start, scene.frame_end = start, end
         scene.frame_set(start)
         live.refresh(scene, force=True)
+        live.ready_to_render(scene)
         if self.animation and not compat.is_movie(scene):
             path = os.path.join(path, os.path.basename(path) + "_")
         scene.render.filepath = path

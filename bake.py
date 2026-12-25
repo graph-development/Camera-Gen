@@ -3,7 +3,10 @@
 import bpy
 from mathutils import Vector
 
-from . import compat, motion, ops
+from . import compat, lenses, motion, ops, optics, output
+
+LAYERS = ("move_", "shake_", "path_", "rig_")       # settings of what the bake replaces by keys
+LOOK = (*lenses.CHARACTER, *optics.MANUAL, "use_character", "use_manual")
 
 
 def focus_distance(camera, graph):
@@ -24,13 +27,17 @@ def focus_distance(camera, graph):
 def sample(context, camera, first, last):
     scene = context.scene
     poses = []
-    optics = {"lens": [], "dof.focus_distance": [], "dof.aperture_fstop": []}
+    lens = {"lens": [], "dof.focus_distance": [], "dof.aperture_fstop": []}
     if camera.data.type == 'ORTHO':
-        optics["ortho_scale"] = []
+        lens["ortho_scale"] = []
     if camera.data.type == 'PANO':
-        optics.update(fisheye_lens=[], fisheye_fov=[])
+        lens.update(fisheye_lens=[], fisheye_fov=[])
     for name in ("shift_x", "shift_y", "sensor_width", "sensor_height"):
-        optics[name] = []
+        lens[name] = []
+    animated = compat.animated_paths(camera.data.animation_data)
+    for name in LOOK:
+        if "lens_gen." + name in animated:
+            lens["lens_gen." + name] = []
     with motion.timeline(scene):
         for frame in range(first, last + 1):
             scene.frame_set(frame)
@@ -38,11 +45,11 @@ def sample(context, camera, first, last):
             evaluated = camera.evaluated_get(graph)
             matrix = evaluated.matrix_world.copy()
             poses.append((matrix.translation, matrix.to_quaternion()))
-            for path, rows in optics.items():
+            for path, rows in lens.items():
                 value = (focus_distance(evaluated, graph) if path == "dof.focus_distance"
                          else evaluated.data.path_resolve(path))
-                rows.append((value,))
-    return motion.transform_keys(poses), optics
+                rows.append(tuple(value) if hasattr(value, "__len__") else (value,))
+    return motion.transform_keys(poses), lens
 
 
 class LENSGEN_OT_bake(ops._NeedsCamera, bpy.types.Operator):
@@ -64,17 +71,22 @@ class LENSGEN_OT_bake(ops._NeedsCamera, bpy.types.Operator):
         try:
             if context.view_layer.objects.get(camera.name) != camera:
                 raise ValueError("Include the camera in the active view layer first")
-            transforms, optics = sample(context, camera, first, last)
+            transforms, lens = sample(context, camera, first, last)
             data = camera.data.copy()
             data.animation_data_clear()
-            data.property_unset("lens_gen")
+            s = data.lens_gen
+            for prop in s.bl_rna.properties:
+                if prop.identifier.startswith(LAYERS):
+                    s.property_unset(prop.identifier)
+            if s.own_setup:
+                output.store(scene, data)
             data.dof.focus_object = None
             data.name = camera.data.name + " Baked"
             obj = bpy.data.objects.new(camera.name + " Baked", data)
             obj.rotation_mode = 'QUATERNION'
             scene.collection.objects.link(obj)
             motion.write_keys(scene, obj, first, transforms)
-            motion.write_keys(scene, data, first, optics)
+            motion.write_keys(scene, data, first, lens)
             scene.frame_set(scene.frame_current, subframe=scene.frame_subframe)
             scene.camera = camera
         except Exception as exc:

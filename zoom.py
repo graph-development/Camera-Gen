@@ -1,5 +1,6 @@
 """Perspective dolly zoom with a reversible focal-length driver."""
 
+import bpy
 from mathutils import Vector
 
 from . import compat, moves
@@ -113,3 +114,31 @@ def disconnect(data, obj):
     if "base_lens" in obj and _source(_driver(data), obj):
         data.driver_remove("lens")
         data.lens = obj["base_lens"]
+
+
+def set_lens(camera, lens):
+    """Another lens while a dolly zoom runs: scale the whole zoom, so that it begins with this lens."""
+    fc = _driver(camera.data)
+    obj = fc.driver.variables[0].targets[0].id if fc and fc.driver.variables else None
+    if obj is None or "base_lens" not in obj or not _source(fc, obj):
+        return
+    held = [c for c in camera.constraints if c.type == 'COPY_TRANSFORMS' and c.target == obj]
+    if any(c.type == 'COPY_TRANSFORMS' and c.target == obj for other in bpy.data.objects
+           if other.type == 'CAMERA' and other.data != camera.data for c in other.constraints):
+        shared, obj = obj, compat.copy_helper(obj)         # a duplicated camera must not change the first one
+        _source(fc, shared).id = obj
+        for con in held:
+            con.target = obj
+    factor = lens / obj["base_lens"]
+    for curve in compat.action_curves(obj.animation_data):
+        if curve.data_path == FOCAL_PATH:
+            for key in curve.keyframe_points:
+                key.co.y *= factor
+                key.handle_left.y *= factor
+                key.handle_right.y *= factor
+            curve.update()
+    obj["base_lens"] = float(lens)
+    obj["lg_focal"] *= factor
+    if obj.animation_data and obj.animation_data.action:
+        obj.animation_data.action.update_tag()
+    obj.update_tag()

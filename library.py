@@ -21,7 +21,8 @@ MINE = 'MINE'
 _previews = None
 _user = []          # saved looks, same shape as lenses.LOOKS
 _setups = {}        # saved render setups: name -> values
-SAVED = lenses.KEYS + ('id', 'name', 'manual')
+problem = [""]      # what the panel says when the file could not be read
+SAVED = lenses.KEYS + ('id', 'name', 'manual', 'sensor_size', 'sensor_fit')
 
 
 def user_dir():
@@ -32,37 +33,108 @@ def user_file():
     return os.path.join(user_dir(), "presets.json")
 
 
-def load_user():
-    global _user, _setups
+def _read():
+    """What is in the file now, or None when there is no file. Raises ValueError when it is damaged."""
     try:
         with open(user_file(), encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
-        data = {}
-    looks = []
-    for raw in data.get("looks", []):
-        if not isinstance(raw, dict) or not raw.get("id"):
+    except FileNotFoundError:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("this is not a file with saved lenses")
+    return data
+
+
+def _list(data):
+    if not isinstance(data.get("looks"), list):
+        data["looks"] = []
+    return data["looks"]
+
+
+def _dict(data):
+    if not isinstance(data.get("setups"), dict):
+        data["setups"] = {}
+    return data["setups"]
+
+
+def _is_look(raw):
+    return isinstance(raw, dict) and isinstance(raw.get("id"), str) and raw["id"] != ""
+
+
+def _fits(value, default):
+    """Whether a value from the file has the right kind, also after somebody edited it by hand."""
+    if isinstance(default, (int, float)):
+        return isinstance(value, (int, float))
+    if isinstance(default, tuple):
+        return isinstance(value, (list, tuple)) and len(value) == len(default) and all(_fits(v, 0) for v in value)
+    return isinstance(value, type(default))
+
+
+def _use(data):
+    """Take over what the file holds."""
+    looks, neutral = [], {**lenses.OPTICS, **lenses.CHARACTER, 'name': "My Lens", 'id': "", 'manual': {},
+                          'sensor_size': (0, 0), 'sensor_fit': ""}
+    for raw in _list(data):
+        if not _is_look(raw):
             continue
-        look = {'family': MINE, 'desc': "Your saved lens"}
-        look.update(lenses.OPTICS)
-        look.update(lenses.CHARACTER)
-        look.update({k: raw[k] for k in SAVED if k in raw})
-        if isinstance(look['streak_color'], list):
-            look['streak_color'] = tuple(look['streak_color'])
+        look = {'family': MINE, 'desc': "Your saved lens", 'name': "My Lens", **lenses.OPTICS, **lenses.CHARACTER}
+        look.update({k: raw[k] for k in SAVED if k in raw and _fits(raw[k], neutral[k])})
+        look['streak_color'] = tuple(look['streak_color'])
         looks.append(look)
-    _user = looks
-    _setups = {str(k): v for k, v in data.get("setups", {}).items() if isinstance(v, dict)}
+    _user[:] = looks
+    _setups.clear()
+    _setups.update({str(k): v for k, v in _dict(data).items() if isinstance(v, dict)})
+
+
+def load_user():
+    try:
+        data, problem[0] = _read() or {}, ""
+    except (OSError, ValueError) as exc:
+        data, problem[0] = {}, "Your saved lenses and setups cannot be read"
+        print(f"Camera Gen: {problem[0]}: {user_file()} ({exc})")
+    _use(data)
     return _user
 
 
-def _write_user():
-    data = {"format": 1, "looks": [{k: (list(v) if isinstance(v, tuple) else v) for k, v in look.items()
-                                    if k in SAVED} for look in _user], "setups": _setups}
+def _put_aside(path):
+    """Keep a damaged file under another name."""
+    base, n = os.path.splitext(path)[0] + "_damaged", 1
+    while os.path.exists(f"{base}_{n}.json"):
+        n += 1
+    os.replace(path, f"{base}_{n}.json")
+    problem[0] = f"The damaged file with your older lenses is kept as {os.path.basename(base)}_{n}.json"
+
+
+def _change(edit):
+    """Change one thing in the file as it is now: another open Blender may have saved something since we read it."""
     path = user_file()
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    try:
+        data = _read()
+    except ValueError:
+        _put_aside(path)
+        data = None
+    if data is None:                       # then what we still know is all there is
+        data = {"format": 1, "looks": [{k: v for k, v in look.items() if k in SAVED} for look in _user],
+                "setups": dict(_setups)}
+    result = edit(data)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    _use(data)
+    return result
+
+
+def free_name(name, taken):
+    """My Lens, My Lens 2, My Lens 3 and so on."""
+    base, n = name, 2
+    while name in taken:
+        name, n = f"{base} {n}", n + 1
+    return name
 
 
 def setups():
@@ -70,15 +142,11 @@ def setups():
 
 
 def save_setup(name, values):
-    _setups[name] = values
-    _write_user()
+    _change(lambda data: _dict(data).update({name: values}))
 
 
 def delete_setup(name):
-    if _setups.pop(name, None) is None:
-        return False
-    _write_user()
-    return True
+    return _change(lambda data: _dict(data).pop(name, None)) is not None
 
 
 def user_looks():
@@ -86,31 +154,33 @@ def user_looks():
 
 
 def save_user(name, values):
+    """Save a look. One with the same name is replaced."""
     name = name.strip() or "My Lens"
     base = "user_" + (re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "lens")
-    existing = next((l for l in _user if l['name'] == name), None)
-    look_id = existing['id'] if existing else base
-    n = 2
-    while not existing and look_id in {l['id'] for l in _user}:
-        look_id = f"{base}_{n}"
-        n += 1
-    look = {'id': look_id, 'name': name, 'family': MINE, 'desc': "Your saved lens"}
-    look.update(values)
-    if existing:
-        _user[_user.index(existing)] = look
-    else:
-        _user.append(look)
-    _write_user()
-    return look
+
+    def edit(data):
+        looks = _list(data)
+        look = {k: v for k, v in values.items() if k in SAVED}
+        for n, old in enumerate(looks):
+            if _is_look(old) and old.get('name') == name:
+                looks[n] = {**look, 'id': old['id'], 'name': name}
+                return old['id']
+        look_id, n, taken = base, 2, {old['id'] for old in looks if _is_look(old)}
+        while look_id in taken:
+            look_id, n = f"{base}_{n}", n + 1
+        looks.append({**look, 'id': look_id, 'name': name})
+        return look_id
+    look_id = _change(edit)
+    return next(l for l in _user if l['id'] == look_id)
 
 
 def delete_user(look_id):
-    before = len(_user)
-    _user[:] = [l for l in _user if l['id'] != look_id]
-    if len(_user) != before:
-        _write_user()
-        return True
-    return False
+    def edit(data):
+        looks = _list(data)
+        keep = [l for l in looks if not isinstance(l, dict) or l.get('id') != look_id]
+        gone, looks[:] = len(looks) - len(keep), keep
+        return gone > 0
+    return _change(edit)
 
 
 def get(look_id):

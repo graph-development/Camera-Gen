@@ -274,7 +274,6 @@ class LENSGEN_PG_browser(bpy.types.PropertyGroup):
     picking: BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
     auto_apply: BoolProperty(name="Apply on Click", default=True,
                              description="Put a look on the active camera as soon as you pick it")
-    save_name: StringProperty(name="Name", default="My Lens")
 
 
 # ---------------------------------------------------------------- per scene

@@ -156,11 +156,11 @@ class LENSGEN_OT_draw_path(ops._NeedsCamera, bpy.types.Operator):
             if event.type == 'BACK_SPACE' and self._points:
                 self._points.pop()
             elif event.type == 'LEFTMOUSE':
-                region = next((r for r in context.area.regions if r.type == 'WINDOW'
-                               and r.x <= event.mouse_x < r.x + r.width
-                               and r.y <= event.mouse_y < r.y + r.height), None)
-                if region is None:
+                under = [r for r in context.area.regions if r.width > 1 and r.x <= event.mouse_x < r.x + r.width
+                         and r.y <= event.mouse_y < r.y + r.height]
+                if [r.type for r in under] != ['WINDOW']:      # the side panel and the toolbar lie on top of the view
                     return {'RUNNING_MODAL'}
+                region = under[0]
                 xy = (event.mouse_x - region.x, event.mouse_y - region.y)
                 point = view3d_utils.region_2d_to_location_3d(region, context.space_data.region_3d, xy, self._depth)
                 if point is None or (self._points and (point - self._points[-1]).length < 1e-5):

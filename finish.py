@@ -9,7 +9,9 @@ import bpy
 from . import compat, exposure
 from .compat import Mix, setv, set_mute
 
-VERSION = 1
+# The layout of the group. Blender 4 and 5 need other nodes, so a group from the other one is built again.
+# 2: the blurs follow the size of the picture by themselves, so the 3D view looks like the render.
+VERSION = 2 if compat.SCENE_GROUP else 1
 NODE = "Lens Gen"           # name of the group node in the scene's compositor
 GROUP_PREFIX = "Lens Gen Finish"
 GRAIN_TEXTURE = "Lens Gen Grain"
@@ -56,15 +58,24 @@ def glare_out(g):
     return g.outputs["Glare"] if "Glare" in g.outputs else g.outputs["Image"]
 
 
-def _blur(tree, name):
+def _blur(tree, name, image, percent):
+    """A soft blur of image. Its size is a part of the picture's width."""
     b = tree.nodes.new("CompositorNodeBlur")
     b.name = b.label = name
+    tree.links.new(image, b.inputs["Image"])
     if hasattr(b, "filter_type"):
         b.filter_type = 'FAST_GAUSS'
         b.use_relative = True
         b.aspect_correction = 'NONE'
-    else:
-        setv(b, "Type", None, 'FAST_GAUSS')
+        return b
+    setv(b, "Type", None, 'FAST_GAUSS')
+    if hasattr(bpy.types, "CompositorNodeRelativeToPixel"):
+        size = tree.nodes.new("CompositorNodeRelativeToPixel")
+        size.name = size.label = name + " Size"
+        size.data_type, size.reference_dimension = 'VECTOR', 'X'
+        next(s for s in size.inputs if s.name == "Value" and s.enabled).default_value = (percent / 100, percent / 100)
+        tree.links.new(image, size.inputs["Image"])
+        tree.links.new(next(s for s in size.outputs if s.enabled), b.inputs["Size"])
     return b
 
 
@@ -106,8 +117,7 @@ def build(tree):
     link(gi.outputs[0], lens.inputs["Image"])
     src = lens.outputs[0]
 
-    blur = _blur(tree, "LG Soft Blur")
-    link(src, blur.inputs["Image"])
+    blur = _blur(tree, "LG Soft Blur", src, SOFT_BLUR)
     soft = Mix.new(tree, 'LIGHTEN', "LG Soft")
     link(src, soft.a); link(blur.outputs[0], soft.b)
     base = soft.out
@@ -147,8 +157,7 @@ def build(tree):
     link(gi.outputs[0], zero.inputs[0])
     link(zero.outputs[0], mask.inputs["Mask"])
     setv(mask, "Operation", "mask_type", 'ADD')
-    vblur = _blur(tree, "LG Vignette Blur")
-    link(mask.outputs[0], vblur.inputs["Image"])
+    vblur = _blur(tree, "LG Vignette Blur", mask.outputs[0], VIGNETTE_BLUR)
     vig = Mix.new(tree, 'MULTIPLY', "LG Vignette")
     link(chain, vig.a); link(vblur.outputs[0], vig.b)
     chain = vig.out
@@ -195,21 +204,22 @@ def is_installed(scene):
 
 def install(scene):
     """Put the lens group just before the compositor output. Returns the group node."""
-    node = find_node(scene)
-    if node:
-        if node.node_tree is None or node.node_tree.get("lens_gen_version") != VERSION:
-            node.node_tree = build(node.node_tree or compat.new_group(f"{GROUP_PREFIX} {scene.name}"))
-        sync(scene, force=True)
-        return node
-    scene.render.use_compositing = True
+    if not is_installed(scene):
+        scene.render.use_compositing = True
     tree = compat.scene_tree(scene, create=True)
+    node = find_node(scene)                # in 4.2 it may have waited in nodes that were switched off
+    if node:
+        if node.node_tree is None:
+            node.node_tree = compat.new_group(f"{GROUP_PREFIX} {scene.name}")
+        sync(scene, force=True)            # fills it when it is empty or old
+        return node
     out = compat.output_node(tree)
     rl = compat.render_layers(tree)
     if rl is None:
         rl = tree.nodes.new("CompositorNodeRLayers")
         rl.location = (-500, 0)
     if out is None:
-        out = tree.nodes.new("CompositorNodeComposite")
+        out = compat.new_output(tree)
         out.location = (400, 0)
     target = out.inputs[0]
     source = target.links[0].from_socket if target.links else rl.outputs["Image"]
@@ -271,7 +281,7 @@ def _blur_size(scene, node, percent):
             node.use_relative = True
         if abs(node.factor_x - percent) > 1e-4:
             node.factor_x = node.factor_y = percent
-    else:
+    elif not node.inputs["Size"].is_linked:
         px = _pixels(scene, percent)
         setv(node, "Size", None, (px, px))
 
@@ -286,6 +296,9 @@ def sync(scene, force=False, graph=None):
     node = find_node(scene)
     if node is None or node.node_tree is None:
         return False
+    if node.node_tree.get("lens_gen_version") != VERSION and compat.editable(node.node_tree):
+        build(node.node_tree)
+        force = True
     cam = scene.camera
     key = cam.name if cam else ""
     if not force and scene.get("_lens_gen_cam") == key and scene.get("_lens_gen_res") == _res_key(scene):

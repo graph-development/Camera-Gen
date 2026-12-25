@@ -3,6 +3,7 @@
 import queue
 import sys
 import threading
+import traceback
 
 import bpy
 
@@ -14,20 +15,27 @@ busy = [False]          # Render All Cameras switches cameras by itself
 # ---------------------------------------------------------------- safe changes while a render runs
 # Blender renders in a second thread. Changing a setting from there can crash the window (always possible, seen in
 # 4.2), so the renderer hands the change to the main thread and waits for the few milliseconds it takes.
+# It may only wait at the start of a frame. Later, EEVEE holds the graphics card while it looks at the moments between
+# the frames for motion blur, and the main thread can be stuck waiting for exactly that (measured in 4.2 and 5.2).
 
 _jobs = queue.SimpleQueue()
 _pumping = [False]
+_moment = ['OUTSIDE']   # of the frame that renders now: START until its settings are in, then BUSY
 
 
 def _pump():
     """Runs in the main thread as long as some scene changes between frames."""
     while True:
         try:
-            fn, args, done = _jobs.get_nowait()
+            fn, args, taken, done = _jobs.get_nowait()
         except queue.Empty:
             break
+        if not taken.acquire(blocking=False):
+            continue                   # too late, the renderer did it itself
         try:
             fn(*args)
+        except Exception:              # one bad setting must not stop this timer: every later frame needs it
+            traceback.print_exc()
         finally:
             done.set()
     rendering = bpy.app.is_job_running('RENDER')
@@ -47,9 +55,14 @@ def _safely(fn, *args):
     if threading.current_thread() is threading.main_thread() or not _pumping[0]:
         fn(*args)
         return
-    done = threading.Event()
-    _jobs.put((fn, args, done))
-    done.wait(5)
+    taken, done = threading.Lock(), threading.Event()
+    _jobs.put((fn, args, taken, done))
+    if done.wait(5):
+        return
+    if taken.acquire(blocking=False):  # the window is busy with something else, for example it is being dragged
+        fn(*args)
+    else:
+        done.wait(5)
 
 
 def _playing():
@@ -80,21 +93,25 @@ def _changes_while_rendering(scene):
     if len({m.camera for m in scene.timeline_markers if m.camera}) > 1:
         return True
     cam = scene.camera
-    ad = cam.data.animation_data if cam and cam.type == 'CAMERA' else None
-    if ad is None:
+    if cam is None or cam.type != 'CAMERA':
         return False
-    paths = [fc.data_path for fc in (*compat.action_curves(ad), *ad.drivers)]
-    return any(p.startswith("lens_gen.") or p == "dof.aperture_fstop" and cam.data.lens_gen.use_manual for p in paths)
+    return any(p.startswith("lens_gen.") or p == "dof.aperture_fstop" and cam.data.lens_gen.use_manual
+               for p in compat.animated_paths(cam.data.animation_data))
+
+
+def ready_to_render(scene):
+    """Before a render starts: get the main thread ready when settings change between the frames."""
+    if _changes_while_rendering(scene):
+        _start_pump()
+        # Blender's own switch for this: the window waits while a frame renders, so both never collide
+        if not scene.render.use_lock_interface:
+            scene.render.use_lock_interface = True
 
 
 def refresh(scene, force=False, setup=False, graph=None):
     if setup and _free():
         output.switch(scene)
-        # Blender's own switch for this: the window waits while a frame renders, so both never collide
-        if _changes_while_rendering(scene):
-            _start_pump()
-            if not scene.render.use_lock_interface:
-                scene.render.use_lock_interface = True
+        ready_to_render(scene)
     exposure.sync(scene, graph)
     finish.sync(scene, force=force, graph=graph)
 
@@ -119,8 +136,15 @@ def _on_change(scene, depsgraph=None):
 
 @bpy.app.handlers.persistent
 def _on_frame(scene, graph=None):
-    if scene is not None:
+    if scene is None:
+        return
+    if threading.current_thread() is threading.main_thread():
+        _frame(scene, graph)
+    elif _moment[0] == 'START':
+        _moment[0] = 'BUSY'            # the rest of this frame is motion blur or another view layer: nothing changes
         _safely(_frame, scene, graph)
+    elif _moment[0] == 'OUTSIDE' and bpy.app.is_job_running('RENDER'):
+        _frame(scene, graph)           # Viewport Render Animation in 5.x: Blender itself stops the window meanwhile
 
 
 def _frame(scene, graph):
@@ -132,9 +156,15 @@ def _frame(scene, graph):
 
 @bpy.app.handlers.persistent
 def _on_render(scene, *_):
+    _moment[0] = 'START'
     # with keyed settings the frame that follows brings the right values by itself
     if scene is not None and not _changes_while_rendering(scene):
         refresh(scene, force=True)
+
+
+@bpy.app.handlers.persistent
+def _on_rendered(*_):
+    _moment[0] = 'OUTSIDE'
 
 
 class _At:
@@ -191,13 +221,21 @@ def _on_written(scene, *_):
 
 @bpy.app.handlers.persistent
 def _on_load(*_):
+    output.forget()
     for scene in bpy.data.scenes:
         refresh(scene, force=True)
 
 
-HANDLERS = (("depsgraph_update_post", _on_change), ("frame_change_post", _on_frame),
+@bpy.app.handlers.persistent
+def _on_undo(*_):
+    output.forget()                    # the camera may hold an older setup again: look at it once more
+
+
+HANDLERS = (("depsgraph_update_post", _on_change), ("frame_change_post", _on_frame), ("undo_post", _on_undo),
+            ("redo_post", _on_undo),
             ("load_post", _on_load), ("render_init", _on_render_start), ("render_pre", _on_render),
-            ("render_write", _on_written))
+            ("render_post", _on_rendered), ("render_write", _on_written), ("render_complete", _on_rendered),
+            ("render_cancel", _on_rendered))
 
 
 def register():

@@ -110,15 +110,32 @@ class LENSGEN_OT_save(_NeedsCamera, bpy.types.Operator):
     bl_label = "Save Lens"
     bl_description = "Save this camera's lens, look and Manual Mode settings to use in any project"
 
-    name: StringProperty(name="Name", default="My Lens")
+    name: StringProperty(name="Name", default="My Lens", options={'TEXTEDIT_UPDATE'})
+
+    def _exists(self):
+        return (self.name.strip() or "My Lens") in {look['name'] for look in library.user_looks()}
 
     def invoke(self, context, event):
-        self.name = context.window_manager.lens_gen.save_name
+        library.load_user()
+        self.name = library.free_name("My Lens", {look['name'] for look in library.user_looks()})
         return context.window_manager.invoke_props_dialog(self)
+
+    def check(self, context):
+        return True                        # draw again while the name is typed
+
+    def draw(self, context):
+        self.layout.prop(self, "name")
+        if self._exists():
+            self.layout.label(text="This replaces your saved lens", icon='INFO')
 
     def execute(self, context):
         from . import optics
-        look = library.save_user(self.name, optics.capture(active_camera(context)))
+        known, before = self._exists(), library.problem[0]
+        try:
+            look = library.save_user(self.name, optics.capture(active_camera(context)))
+        except OSError as exc:
+            self.report({'ERROR'}, f"Could not save the lens. {exc}")
+            return {'CANCELLED'}
         browser = context.window_manager.lens_gen
         browser.picking = True
         try:
@@ -129,7 +146,9 @@ class LENSGEN_OT_save(_NeedsCamera, bpy.types.Operator):
             browser.picking = False
         s = active_camera(context).data.lens_gen
         s.look, s.look_name = look['id'], look['name']
-        self.report({'INFO'}, f"Saved {look['name']}")
+        self.report({'INFO'}, f"{'Replaced' if known else 'Saved'} {look['name']}")
+        if library.problem[0] != before:
+            self.report({'WARNING'}, library.problem[0])
         return {'FINISHED'}
 
 
@@ -148,7 +167,11 @@ class LENSGEN_OT_delete(bpy.types.Operator):
 
     def execute(self, context):
         browser = context.window_manager.lens_gen
-        library.delete_user(browser.look)
+        try:
+            library.delete_user(browser.look)
+        except OSError as exc:
+            self.report({'ERROR'}, f"Could not delete the lens. {exc}")
+            return {'CANCELLED'}
         from . import props
         props._first(browser)
         return {'FINISHED'}

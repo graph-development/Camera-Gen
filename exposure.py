@@ -141,19 +141,37 @@ def _read_white(view):
     return view.use_curve_mapping, tuple(view.curve_mapping.white_level)
 
 
-def _write_white(view, on, values):
-    if hasattr(view, "use_white_balance"):
-        if view.use_white_balance != on:
-            view.use_white_balance = on
-        _put(view, "white_balance_temperature", values[0])
-        _put(view, "white_balance_tint", values[1])
-        return
+def _write_curves(view, on, level):
     if view.use_curve_mapping != on:
         view.use_curve_mapping = on
     curves = view.curve_mapping
-    if any(abs(a - b) > 1e-5 for a, b in zip(curves.white_level, values)):
-        curves.white_level = values
+    if any(abs(a - b) > 1e-5 for a, b in zip(curves.white_level, level)):
+        curves.white_level = level
         curves.update()
+
+
+def _write_white(view, on, values):
+    if not hasattr(view, "use_white_balance"):
+        _write_curves(view, on, values)
+        return
+    if view.use_white_balance != on:
+        view.use_white_balance = on
+    _put(view, "white_balance_temperature", values[0])
+    _put(view, "white_balance_tint", values[1])
+
+
+def _from_another_blender(st, view):
+    """A project in Manual Mode that was saved by another Blender version.
+
+    4.2 changes the white level of the curves, newer versions their white balance. What was there before Manual Mode
+    is kept in the same way: a level around 1, or a temperature in the thousands.
+    """
+    level, balance = st.base_white[0] < 100, hasattr(view, "use_white_balance")
+    if level and balance:                  # give the curves back, this version does not need them
+        _write_curves(view, st.base_white_on, st.base_white)
+        st.base_white_on, st.base_white = False, (NEUTRAL, 10, 0)
+    elif not level and not balance:
+        st.base_white_on, st.base_white = _read_white(view)
 
 
 def _set_white(st, view, kelvin, tint):
@@ -184,6 +202,8 @@ def sync(scene, graph=None):
     """
     data, st = _manual_camera(scene), scene.lens_gen
     view, render = scene.view_settings, scene.render
+    if st.manual_on:
+        _from_another_blender(st, view)
     if data is None:
         if st.manual_on:
             st.manual_on = False
@@ -327,12 +347,16 @@ def measure(context, camera):
     """Average brightness and color of a tiny render, weighted to the middle like a camera's meter."""
     import numpy as np
     source = context.scene
-    scene = source.copy()
+    active, scene = source.camera, source.copy()
     path = os.path.join(tempfile.mkdtemp(prefix="camera_gen_"), "meter.exr")
     image = None
     try:
         r = scene.render
         scene.camera = camera
+        for mark in scene.timeline_markers:        # a camera marker would take over
+            mark.camera = None
+        # hands off the camera's own render setup: this scene is only for the test
+        scene.lens_gen.setup_camera, scene.lens_gen.own_active = camera, False
         r.resolution_percentage = max(1, min(100, round(12800 / max(r.resolution_x, r.resolution_y))))
         r.use_border = r.use_compositing = r.use_sequencer = r.use_motion_blur = r.film_transparent = False
         if r.engine == 'CYCLES':
@@ -353,6 +377,8 @@ def measure(context, camera):
         if image:
             bpy.data.images.remove(image)
         bpy.data.scenes.remove(scene)
+        if source.camera != active:        # after a render Blender goes to the camera of the last marker
+            source.camera = active
         for f in (path, os.path.dirname(path)):
             if os.path.isfile(f):
                 os.remove(f)

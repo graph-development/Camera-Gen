@@ -2,10 +2,11 @@
 
 import math
 
-from . import exposure, finish, lenses
+from . import exposure, finish, lenses, zoom
 
 MANUAL = ("iso", "shutter", "kelvin", "tint", "compensation", "auto_iso", "auto_shutter", "auto_aperture", "auto_white",
           "blur", "iso_grain")
+FITS = ('AUTO', 'HORIZONTAL', 'VERTICAL')
 
 
 def sensor_key(cam):
@@ -42,7 +43,11 @@ def apply(camera_object, look, scene=None):
     if cam.type == 'ORTHO':
         cam.type = 'PERSP'
     set_sensor(cam, look['sensor'])
+    if look.get('sensor_size') and look.get('sensor_fit') in FITS:     # a saved look knows the exact sensor
+        cam.sensor_width, cam.sensor_height = look['sensor_size']
+        cam.sensor_fit = look['sensor_fit']
     cam.lens = look['focal']
+    zoom.set_lens(camera_object, look['focal'])
     set_fisheye(cam, look['fisheye'], look['focal'])
     dof = cam.dof
     dof.use_dof = True
@@ -91,6 +96,8 @@ def capture(camera_object):
         'rotation': round(math.degrees(cam.dof.aperture_rotation), 2),
         'ratio': round(cam.dof.aperture_ratio, 3),
         'sensor': sensor_key(cam) if sensor_key(cam) != 'CUSTOM' else 'FULL_FRAME',
+        'sensor_size': (round(cam.sensor_width, 4), round(cam.sensor_height, 4)),
+        'sensor_fit': cam.sensor_fit,
         'fisheye': round(math.degrees(cam.fisheye_fov), 2) if cam.type == 'PANO' and cam.panorama_type == 'FISHEYE_EQUISOLID' else 0.0,
     }
     for key in lenses.CHARACTER:

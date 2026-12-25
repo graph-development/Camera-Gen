@@ -58,6 +58,20 @@ def marker(camera_object, create=False):
     return obj
 
 
+def own_marker(camera_object):
+    """The marker of this camera, not shared any more. A duplicated camera starts on the marker of the first one."""
+    m = marker(camera_object)
+    if m is None or not _still_used(m, camera_object):
+        return m
+    m = compat.copy_helper(m)
+    m.name = f"{MARKER_PREFIX} {camera_object.name}"
+    for con in changes(m):
+        if con.target:
+            con.target = compat.copy_helper(con.target)
+    camera_object.data.dof.focus_object = m
+    return m
+
+
 def release_rig(camera_object):
     """A camera rig focuses on its target; our own focus takes over from it."""
     if rig.is_rig(camera_object) and camera_object.motion_cam_rig.auto_focus_target:
@@ -94,9 +108,9 @@ def stick(marker_object, point, obj=None, face=-1):
     base = m.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world.copy()
     if abs(base.determinant()) < 1e-12:        # flattened to nothing: stay on the spot
         m.parent = None
-        m.matrix_basis = Matrix.Translation(point)
     else:
-        m.matrix_basis = base.inverted() @ Matrix.Translation(point)
+        m.matrix_parent_inverse = base.inverted()
+    m.matrix_basis = Matrix.Translation(point)     # a place in the world, so it stays there when the object is deleted
     layer.update()
 
 
@@ -104,17 +118,17 @@ def focus_at(camera_object, point, obj=None, face=-1):
     """Focus a camera on a world point, and stay on it when obj is given."""
     dof = camera_object.data.dof
     dof.use_dof = True
-    m = marker(camera_object, create=obj is not None)
+    m = own_marker(camera_object) or marker(camera_object, create=obj is not None)
+    dof.focus_distance = distance_to(camera_object, point)     # also for the day the marker is deleted
     if m is None:
         release_rig(camera_object)
         dof.focus_object = None
-        dof.focus_distance = distance_to(camera_object, point)
         return
     stick(_current_spot(m), point, obj, face)
 
 
 def _still_used(m, camera_object):
-    return any(c.dof.focus_object == m for c in bpy.data.cameras if c != camera_object.data)
+    return any(c.dof.focus_object == m for c in bpy.data.cameras if c.users and c != camera_object.data)
 
 
 def set_marker(camera_object, use):
@@ -166,7 +180,7 @@ def add_change(camera_object, scene, point, obj=None, face=-1, start=None, frame
     """Move the focus to a new spot, beginning at start and taking that many frames."""
     camera_object.data.dof.use_dof = True
     start = scene.frame_current if start is None else start
-    m = marker(camera_object, create=True)
+    m = own_marker(camera_object) or marker(camera_object, create=True)
     spot = _empty(f"{MARKER_PREFIX} Spot", camera_object, 0.05)
     spot["lens_gen_spot"] = True
     stick(spot, point, obj, face)
@@ -383,7 +397,7 @@ class LENSGEN_OT_focus_change_remove(ops._NeedsCamera, bpy.types.Operator):
     name: StringProperty()
 
     def execute(self, context):
-        m = marker(ops.active_camera(context))
+        m = own_marker(ops.active_camera(context))
         if m is None or not remove_change(m, self.name):
             return {'CANCELLED'}
         context.scene.frame_set(context.scene.frame_current)

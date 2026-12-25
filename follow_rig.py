@@ -126,13 +126,37 @@ def _is_thing(obj):
     return obj.type not in NO_SUBJECT and not any(obj.get(k) for k in ours)
 
 
+def _rendered():
+    """A test for objects: is it switched on for renders in this view layer? Boolean cutters are not."""
+    shown = set()
+
+    def walk(layer):
+        if not layer.collection.hide_render:
+            if not layer.exclude:
+                shown.update(layer.collection.objects)
+            for child in layer.children:
+                walk(child)
+    walk(bpy.context.view_layer.layer_collection)
+    return lambda obj: obj in shown and not obj.hide_render
+
+
 def _family(objects):
-    out = []
+    """The objects with everything that hangs on them, but without parts that are not in the picture."""
+    out, rendered = {}, _rendered()
     for obj in objects:
-        for o in (obj, *obj.children_recursive):
-            if o not in out and _is_thing(o):
-                out.append(o)
-    return out
+        parts = [o for o in (obj, *obj.children_recursive) if _is_thing(o)]
+        shown = [o for o in parts if rendered(o)]
+        for o in (obj, *shown) if shown else parts:        # still all switched off: take it as it is
+            out[o] = True
+    return list(out)
+
+
+def _parts(group):
+    """What renders show of a collection."""
+    yield from (o for o in group.objects if o.type != 'EMPTY' and _is_thing(o) and not o.hide_render)
+    for child in group.children:
+        if not child.hide_render:
+            yield from _parts(child)
 
 
 def corners(objects):
@@ -141,10 +165,9 @@ def corners(objects):
     points = []
     for obj in _family(objects):
         if obj.type == 'EMPTY':
-            for part in obj.instance_collection.all_objects if obj.instance_collection else ():
-                if part.type != 'EMPTY':
-                    m = obj.evaluated_get(graph).matrix_world @ part.matrix_world
-                    points += [m @ (Vector(c) - obj.instance_collection.instance_offset) for c in part.bound_box]
+            m, group = obj.evaluated_get(graph).matrix_world, obj.instance_collection
+            for part in _parts(group) if group else ():
+                points += [m @ (part.matrix_world @ Vector(c) - group.instance_offset) for c in part.bound_box]
         elif any(any(c) for c in obj.bound_box):
             ev = obj.evaluated_get(graph)
             points += [ev.matrix_world @ Vector(c) for c in ev.bound_box]
@@ -164,6 +187,7 @@ def set_subject(camera, objects):
     pivot = pivot_of(camera)
     follow = _constraint(pivot, 'COPY_LOCATION')
     spot = follow.target
+    before = (spot.parent, motion.world(bpy.context, spot).translation) if spot else None
     if spot is None:                       # new, or somebody deleted it
         spot = motion.helper(bpy.context.scene, 'RIG_SPOT')
         follow.target = spot
@@ -175,12 +199,26 @@ def set_subject(camera, objects):
     points = corners(objects)
     middle = _middle(points)
     focus.stick(spot, middle, objects[0])
+    if before and before[0] != objects[0]:
+        for cam in [o for o in bpy.data.objects if o.type == 'CAMERA' and pivot_of(o) == pivot]:
+            _refocus(cam, *before, middle, objects[0])
     turn.target = objects[0]
     # the corners seen from the subject, to frame it again later
     if len(objects) > 1:
         pivot["group"] = [v for p in points for v in (p - middle)]
     elif "group" in pivot:
         del pivot["group"]
+
+
+def _refocus(camera, old, place, middle, subject):
+    """The focus goes along to the new subject when it was on the old one. Smooth focus changes stay as they are."""
+    m = focus.marker(camera)
+    if m is None or focus.changes(m):
+        return
+    on_it = old and m.parent and m.parent in {old, *old.children_recursive}
+    # without an old subject, because it was deleted or the field was emptied, the place tells
+    if on_it or (motion.world(bpy.context, m).translation - place).length < 1e-3:
+        focus.stick(focus.own_marker(camera), middle, subject)
 
 
 def subject_changed(self, context):
@@ -356,14 +394,13 @@ def create(context, camera, objects):
         pivot["distance"] = float(away.length)
     else:
         frame(scene, camera, pivot, _seen(pivot, objects[0], pivot["around"], pivot["height"]), 0.75)
-    dof = camera.data.dof
-    if dof.focus_object is None and not dof.use_dof:   # ready for when depth of field is switched on
-        focus.focus_at(camera, middle, objects[0])
-        dof.use_dof = False
-    elif dof.focus_object is None:
-        focus.focus_at(camera, middle, objects[0])
     touch(pivot)
     context.view_layer.update()
+    dof = camera.data.dof
+    if dof.focus_object is None:           # also ready for when depth of field is switched on
+        blurry = dof.use_dof
+        focus.focus_at(camera, middle, objects[0])
+        dof.use_dof = blurry
     return pivot
 
 
@@ -438,7 +475,8 @@ class LENSGEN_OT_rig_create(bpy.types.Operator):
         scene = context.scene
         camera = ops.active_camera(context)
         objects = chosen(context, camera)
-        if camera is None:
+        fresh = camera is None
+        if fresh:
             data = bpy.data.cameras.new("Camera Gen Camera")
             camera = bpy.data.objects.new("Camera Gen Camera", data)
             scene.collection.objects.link(camera)
@@ -455,6 +493,8 @@ class LENSGEN_OT_rig_create(bpy.types.Operator):
             keep(context, pivot_of(camera))
         else:
             create(context, camera, objects)
+            if fresh:                      # where it stands without the rig
+                camera.matrix_world = motion.world(context, camera)
         space = context.space_data
         if space and space.type == 'VIEW_3D' and space.region_3d:
             space.region_3d.view_perspective = 'CAMERA'

@@ -130,7 +130,7 @@ def scene_tree(scene, create=True):
         return tree
     if create and not scene.use_nodes:
         scene.use_nodes = True
-    return scene.node_tree
+    return scene.node_tree if scene.use_nodes else None        # switched off: Blender does not use the nodes
 
 
 def output_node(tree):
@@ -140,6 +140,15 @@ def output_node(tree):
     if SCENE_GROUP:
         nodes = [n for n in nodes if n.is_active_output] or nodes
     return nodes[0] if nodes else None
+
+
+def new_output(tree):
+    """Add the node that makes the final picture."""
+    if not SCENE_GROUP:
+        return tree.nodes.new("CompositorNodeComposite")
+    if not any(i.item_type == 'SOCKET' and i.in_out == 'OUTPUT' for i in tree.interface.items_tree):
+        tree.interface.new_socket("Image", in_out='OUTPUT', socket_type='NodeSocketColor')
+    return tree.nodes.new("NodeGroupOutput")
 
 
 def render_layers(tree):
@@ -181,6 +190,23 @@ def action_curves(ad):
                     yield from bag.fcurves
 
 
+def animated_paths(ad):
+    """The settings that keys, drivers or NLA strips change."""
+    paths = set()
+
+    def add(strips):
+        for strip in strips:
+            if strip.type == 'META':
+                add(strip.strips)
+            else:
+                paths.update(fc.data_path for fc in action_curves(strip))
+    if ad is not None:
+        paths.update(fc.data_path for fc in (*action_curves(ad), *ad.drivers))
+        for track in ad.nla_tracks:
+            add(track.strips)
+    return paths
+
+
 def key_time(scene, frame=None):
     """Where a key belongs for a scene frame. Differs only when the frame rate keeps the old speed."""
     r = scene.render
@@ -219,6 +245,21 @@ def remove_curve(owner, path):
             bpy.data.actions.remove(action)
         if not ad.drivers and not ad.nla_tracks:
             owner.animation_data_clear()
+
+
+def copy_helper(obj):
+    """The same empty once more, with its own keys."""
+    new = obj.copy()
+    for collection in obj.users_collection:
+        collection.objects.link(new)
+    ad = new.animation_data
+    if ad and ad.action:
+        slot = getattr(ad, "action_slot", None)
+        name = slot.identifier if slot else None
+        ad.action = ad.action.copy()
+        if name and ad.action_slot is None:
+            ad.action_slot = next(s for s in ad.action.slots if s.identifier == name)
+    return new
 
 
 def still_format(scene, kind='PNG'):

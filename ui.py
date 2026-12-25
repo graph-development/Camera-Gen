@@ -41,6 +41,14 @@ def _wrap(layout, context, text):
         col.label(text=line)
 
 
+def _problem(layout, context):
+    """Say it when the saved lenses and setups could not be read."""
+    if library.problem[0]:
+        col = layout.column()
+        col.alert = True
+        _wrap(col, context, library.problem[0])
+
+
 # ---------------------------------------------------------------- guides
 
 def guide_names(data):
@@ -172,6 +180,8 @@ def draw_looks(layout, context, data):
     row = layout.row(align=True)
     row.prop(b, "family", text="")
     row.prop(b, "search", text="", icon='VIEWZOOM')
+    if b.family == library.MINE:
+        _problem(layout, context)
     layout.template_icon_view(b, "look", show_labels=True, scale=6.0, scale_popup=5.0)
     look = library.get(b.look)
     if look:
@@ -436,7 +446,8 @@ def draw_shots(layout, context):
         row.operator("lens_gen.render_shots", text="Animations", icon='RENDER_ANIMATION').mode = 'ANIMATION'
 
 
-def draw_setups(layout):
+def draw_setups(layout, context):
+    _problem(layout, context)
     for name in library.setups():
         row = layout.row(align=True)
         row.operator("lens_gen.setup_use", text=name, icon='BOOKMARKS').name = name
@@ -459,7 +470,7 @@ def draw_render(layout, context, camera):
         draw_shots(body, context)
     body = fold(layout, "setups", "My Render Setups", 'BOOKMARKS')
     if body:
-        draw_setups(body)
+        draw_setups(body, context)
 
 
 # ---------------------------------------------------------------- the panel

@@ -62,19 +62,35 @@ def set_pixels(render, size, shape):
 # ---------------------------------------------------------------- frame rate
 
 def rate_key(render):
-    return next((k for k, (fps, base) in RATES.items()
-                 if render.fps == fps and abs(render.fps_base - base) < 1e-4), None)
+    """The button for the current rate. The same rate can be stored in several ways: 30 / 1.001 or 30000 / 1001."""
+    real = render.fps / render.fps_base
+    return next((k for k, (fps, base) in RATES.items() if abs(real - fps / base) < 1e-3), None)
+
+
+def _counted(fps, base):
+    """Pictures per second as people count them: 29.97 is 30."""
+    real = fps / base
+    whole = max(1, round(real))
+    if abs(real / whole - 1) < 0.002:
+        return Fraction(whole)
+    return max(Fraction(1, 1000), Fraction(real).limit_denominator(1000))
+
+
+def _speed(total):
+    """A speed that Blender can store: it takes whole numbers from 1 to 900."""
+    if total > 1:
+        return 1 / _speed(1 / total)
+    return max(Fraction(1, 900), total.limit_denominator(900))
 
 
 def set_frame_rate(scene, fps, base):
     """Change the frame rate. With Keep the Same Speed on, everything still takes as many seconds."""
     r = scene.render
-    ratio = Fraction(fps, r.fps)
+    ratio = _counted(fps, base) / _counted(r.fps, r.fps_base)
     r.fps, r.fps_base = fps, base
     if not scene.lens_gen.keep_speed or ratio == 1:
         return
-    total = Fraction(r.frame_map_new, r.frame_map_old) * ratio
-    total = total.limit_denominator(900)
+    total = _speed(Fraction(r.frame_map_new, r.frame_map_old) * ratio)
     r.frame_map_new, r.frame_map_old = total.numerator, total.denominator
     k = float(ratio)
 
@@ -140,17 +156,51 @@ def _load(text):
         return None
 
 
+def store(scene, data):
+    """Keep the render setup that is on the scene now in this camera. A camera from another file stays as it is."""
+    now = json.dumps(capture(scene))
+    if compat.editable(data) and data.lens_gen.setup != now:
+        data.lens_gen.setup = now
+
+
+_last = {}          # the setup of each scene at the last look
+
+
+def _follow(scene):
+    """Store every change right away, because a copy of the camera takes the stored setup along."""
+    now = scene.camera.data.name, json.dumps(capture(scene))
+    if _last.get(scene.name) != now:       # only its own changes: two scenes may share the camera
+        store(scene, scene.camera.data)
+        _last[scene.name] = now
+
+
+def forget():
+    """Another project was opened, or something was undone."""
+    _last.clear()
+
+
+def frames(scene, camera):
+    """(first, last) frame of a camera. With its own render setup it can have its own."""
+    st, own = scene.lens_gen, camera.data.lens_gen.own_setup
+    if camera != st.setup_camera and (own or st.own_active):       # not the setup that is on the scene
+        data = _load(camera.data.lens_gen.setup if own else st.shared_setup)
+        if data:
+            return data.get("frame_start", scene.frame_start), data.get("frame_end", scene.frame_end)
+    return scene.frame_start, scene.frame_end
+
+
 def switch(scene):
     """The active camera changed: put its render setup on the scene and remember the one before."""
     st, cam = scene.lens_gen, scene.camera
     if st.setup_camera == cam:
+        if cam is not None and st.own_active:
+            _follow(scene)
         return
     before = st.setup_camera
-    now = json.dumps(capture(scene))
     if not st.own_active:
-        st.shared_setup = now
+        st.shared_setup = json.dumps(capture(scene))
     elif before is not None and before.type == 'CAMERA':     # None: that camera was deleted
-        before.data.lens_gen.setup = now
+        store(scene, before.data)
     st.setup_camera = cam
     own = cam is not None and cam.type == 'CAMERA' and cam.data.lens_gen.own_setup
     was, st.own_active = st.own_active, own
@@ -284,15 +334,32 @@ class LENSGEN_OT_setup_save(_NeedsScene, bpy.types.Operator):
     bl_label = "Save Render Setup"
     bl_description = "Save size, shape, frame rate and color to use in any project"
 
-    name: StringProperty(name="Name", default="My Setup")
+    name: StringProperty(name="Name", default="My Setup", options={'TEXTEDIT_UPDATE'})
 
     def invoke(self, context, event):
+        library.load_user()
+        self.name = library.free_name("My Setup", library.setups())
         return context.window_manager.invoke_props_dialog(self)
+
+    def check(self, context):
+        return True                        # draw again while the name is typed
+
+    def draw(self, context):
+        self.layout.prop(self, "name")
+        if (self.name.strip() or "My Setup") in library.setups():
+            self.layout.label(text="This replaces your saved setup", icon='INFO')
 
     def execute(self, context):
         name = self.name.strip() or "My Setup"
-        library.save_setup(name, capture(context.scene, preset=True))
-        self.report({'INFO'}, f"Saved {name}")
+        known, before = name in library.setups(), library.problem[0]
+        try:
+            library.save_setup(name, capture(context.scene, preset=True))
+        except OSError as exc:
+            self.report({'ERROR'}, f"Could not save the setup. {exc}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"{'Replaced' if known else 'Saved'} {name}")
+        if library.problem[0] != before:
+            self.report({'WARNING'}, library.problem[0])
         return {'FINISHED'}
 
 
@@ -323,7 +390,11 @@ class LENSGEN_OT_setup_delete(bpy.types.Operator):
     name: StringProperty()
 
     def execute(self, context):
-        return {'FINISHED'} if library.delete_setup(self.name) else {'CANCELLED'}
+        try:
+            return {'FINISHED'} if library.delete_setup(self.name) else {'CANCELLED'}
+        except OSError as exc:
+            self.report({'ERROR'}, f"Could not delete the setup. {exc}")
+            return {'CANCELLED'}
 
 
 classes = (LENSGEN_OT_resolution, LENSGEN_OT_half_size, LENSGEN_OT_frame_rate, LENSGEN_OT_region,
