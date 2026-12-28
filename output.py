@@ -317,7 +317,7 @@ class LENSGEN_OT_region_clear(_NeedsScene, bpy.types.Operator):
 
 class LENSGEN_OT_brand_colors(_NeedsScene, bpy.types.Operator):
     bl_idname = "lens_gen.brand_colors"
-    bl_label = "Brand Colors"
+    bl_label = "True Colors"
     bl_description = "Show colors exactly as you picked them: Standard view, no look, exposure 0 and gamma 1"
 
     def execute(self, context):

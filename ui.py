@@ -482,7 +482,7 @@ class LENSGEN_PT_main(bpy.types.Panel):
     bl_category = CATEGORY
 
     def draw_header_preset(self, context):
-        links.help_button(self.layout, text="", icon='QUESTION', emboss=False)
+        links.guide_button(self.layout, text="", icon='QUESTION', emboss=False)
 
     def draw(self, context):
         layout, scene, space = self.layout, context.scene, context.space_data

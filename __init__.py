@@ -16,6 +16,7 @@ class LENSGEN_AP_preferences(bpy.types.AddonPreferences):
         row.enabled = False
         row.label(text="Saved looks: " + library.user_file(), icon='FILE_FOLDER')
         gt_updates.draw_preferences(layout)  # gt_updates
+        links.guide_button(layout)
         links.help_button(layout)
 
 

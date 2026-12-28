@@ -26,7 +26,7 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 
 **Render**
 - 4K, 2K, 1080p and 720p in 16:9, 9:16, 1:1, 4:5, 2.39:1 and 1.85:1, frame rate, region and color in one place
-- **Brand Colors:** show logo colors exactly as you picked them
+- **True Colors:** show logo colors exactly as you picked them
 - **Shot List:** render all cameras one after the other
 
 ## Learn how to use it
@@ -35,7 +35,7 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 
 ## Install
 
-1. Download `Camera_Gen_v1.0.1.zip` from the [latest release](https://github.com/graph-development/Camera-Gen/releases/latest). **Don't unzip it.**
+1. Download `Camera_Gen_v1.0.2.zip` from the [latest release](https://github.com/graph-development/Camera-Gen/releases/latest). **Don't unzip it.**
 2. In Blender: **Edit › Preferences › Get Extensions › ⌄ (top right) › Install from Disk…**
 3. Choose the ZIP. Press **N** in the 3D view and open the **Camera Gen** tab.
 
@@ -75,7 +75,7 @@ https://graph-development.github.io/blender-addon-updates/index.json
 
 Copyright (C) 2026 Graph Dev. Camera Gen is licensed under the [GNU General Public License v3.0 or later](LICENSE). Anyone who shares or sells a version must keep it under the GPL and provide the source code. The no-resale line above is a request from us and does not change the license. See [NOTICE.txt](NOTICE.txt).
 
-## Support
+## Questions and bugs
 
 Questions or bugs: open an [Issue](https://github.com/graph-development/blender-addon-updates/issues)
 
