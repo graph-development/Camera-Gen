@@ -4,6 +4,7 @@ import bpy
 
 from . import (bake, exposure, focus, follow_rig, library, links, live, motion, ops, output, overlay, path, props, rig,
                shots, ui)
+from . import title_buttons
 from . import gt_updates  # gt_updates
 
 
@@ -32,6 +33,7 @@ def register():
 
 def unregister():
     gt_updates.unregister()  # gt_updates
+    title_buttons.unregister()
     for m in reversed(_modules):
         m.unregister()
     bpy.utils.unregister_class(LENSGEN_AP_preferences)

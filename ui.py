@@ -4,7 +4,7 @@ import textwrap
 
 import bpy
 
-from . import exposure, finish, focus, follow_rig, library, links, motion, ops, output, shots, zoom
+from . import exposure, finish, focus, follow_rig, library, links, motion, ops, output, shots, title_buttons, zoom
 from . import gt_updates  # gt_updates
 
 CATEGORY = "Camera Gen"
@@ -482,7 +482,8 @@ class LENSGEN_PT_main(bpy.types.Panel):
     bl_category = CATEGORY
 
     def draw_header_preset(self, context):
-        links.guide_button(self.layout, text="", icon='QUESTION', emboss=False)
+        row = self.layout.row(align=True)
+        title_buttons.draw(row, links.HELP_URL, links.GUIDE_URL)
 
     def draw(self, context):
         layout, scene, space = self.layout, context.scene, context.space_data
